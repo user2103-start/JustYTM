@@ -72,8 +72,9 @@ search(){$('#v').innerHTML='<h1>Search</h1><input type=text id=q placeholder="So
 lib(){SH.l=lib;$('#v').innerHTML='<h1>Library</h1>'+(lib.length?lib.map((_,i)=>item('l',i)).join(''):'<p style="color:var(--dim)">Tap ♡ in the player to save songs here.</p>')}};
 let YP,pend;
 const A={get paused(){return !YP||YP.getPlayerState?.()!=1},get currentTime(){return YP?.getCurrentTime?.()||0},set currentTime(v){YP?.seekTo(v,true)},get duration(){return YP?.getDuration?.()||0},play(){YP?.playVideo()},pause(){YP?.pauseVideo()}};
-function yl(id){if(YP?.loadVideoById)YP.loadVideoById(id);else{pend=id;toast('YouTube player still loading, tap the song again in a sec')}}
-window.onYouTubeIframeAPIReady=()=>{YP=new YT.Player('yt',{width:'100%',height:'100%',videoId:pend,playerVars:{controls:0,playsinline:1,modestbranding:1,rel:0,disablekb:1,iv_load_policy:3,fs:0,autoplay:1},events:{onReady:()=>{if(pend)YP.loadVideoById(pend)},onError:e=>{toast('Player error '+e.data+([100,101,150].includes(e.data)?' (video not embeddable), skipping':''));if([100,101,150].includes(e.data))nx(1)},onStateChange:e=>{const t=e.data;if(t==1)A.onplay?.();if(t==2)A.onpause?.();if(t==0)A.onended?.()}}})};
+function mk(id){pend=0;YP=new YT.Player('yt',{width:'100%',height:'100%',videoId:id,playerVars:{controls:0,playsinline:1,modestbranding:1,rel:0,disablekb:1,iv_load_policy:3,fs:0,autoplay:1},events:{onReady:e=>{e.target.playVideo();if(pend){YP.loadVideoById(pend);pend=0}},onError:e=>{toast('Player error '+e.data+([100,101,150].includes(e.data)?' (video not embeddable), skipping':''));if([100,101,150].includes(e.data))nx(1)},onStateChange:e=>{const t=e.data;if(t==1)A.onplay?.();if(t==2)A.onpause?.();if(t==0)A.onended?.()}}})}
+function yl(id){if(YP?.loadVideoById)YP.loadVideoById(id);else if(YP)pend=id;else if(window.YT?.Player)mk(id);else{pend=id;toast('YouTube script not loaded yet. If this stays, adblock/Brave Shields is blocking youtube.com/iframe_api')}}
+window.onYouTubeIframeAPIReady=()=>{if(pend&&!YP)mk(pend)};
 document.head.append(Object.assign(document.createElement('script'),{src:'https://www.youtube.com/iframe_api'}));
 setInterval(()=>{if(!A.paused)A.ontimeupdate?.()},250);
 function load(){cur=Q[qi];yl(cur.id);hist.push(cur);sv();
