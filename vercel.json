@@ -1,1 +1,1 @@
-{"functions":{"api/*.js":{"memory":1024}}}
+{"functions":{"api/audio.js":{"maxDuration":60}}}
