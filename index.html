@@ -50,6 +50,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:0;height:0
 .vr{display:flex;align-items:center;gap:10px;color:var(--dim)}.vr svg{width:18px;height:18px;flex:none}
 .bar{display:flex;justify-content:center;margin-top:4px}.bar button{background:none;border:0;padding:10px 24px;color:var(--dim)}.bar svg{width:24px;height:24px}#pl.lv .lq{color:var(--ac)}
 svg{fill:currentColor}
+h1{font-size:28px}.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:2px 0 6px}.chip{flex:none;padding:8px 16px;border-radius:20px;background:#ffffff14;border:1px solid #ffffff1c;font:600 13px inherit}.chip:active{background:#ffffff2a}
+.sk{flex:0 0 140px;height:190px;border-radius:12px;background:linear-gradient(90deg,#ffffff0d,#ffffff1c,#ffffff0d);background-size:200% 100%;animation:shm 1.2s linear infinite}@keyframes shm{to{background-position:-200% 0}}
+.back{background:none;border:0;color:var(--ac);font:600 15px inherit;padding:4px 0 10px}.pp{background:var(--ac);color:#000;border:0;border-radius:24px;padding:10px 20px;font:700 14px inherit;margin:4px 0 10px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body><div id="bg"></div>
 <main id="v"></main><div id="vw"><div id="yt"></div></div>
@@ -68,7 +71,7 @@ svg{fill:currentColor}
 <script>
 const $=s=>document.querySelector(s),enc=encodeURIComponent,esc=s=>(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),fm=s=>(s/60|0)+':'+String(s%60|0).padStart(2,'0');
 const toast=m=>{let t=$('#ts');if(!t){t=document.createElement('div');t.id='ts';t.style.cssText='position:fixed;top:calc(10px + env(safe-area-inset-top));left:10px;right:10px;z-index:99;padding:10px 14px;border-radius:12px;background:#000d;color:#fff;font-size:13px';document.body.append(t)}t.textContent=m;t.style.display='block';clearTimeout(t.h);t.h=setTimeout(()=>t.style.display='none',6000)};
-const api=p=>fetch('/api/'+p).then(async r=>{if(!r.ok){toast('API '+r.status+' on /'+p+': '+(await r.text()).slice(0,140));throw 0}return r.json()});
+const api=(p,q)=>fetch('/api/'+p).then(async r=>{if(!r.ok){if(!q)toast('API '+r.status+' on /'+p+': '+(await r.text()).slice(0,140));throw 0}return r.json()});
 let Q=[],qi=-1,cur,L=[],li=-1,off=0,SH={},lib=JSON.parse(localStorage.lib||'[]'),hist=JSON.parse(localStorage.hist||'[]'),fv=0,lv=0;
 const sv=()=>{localStorage.lib=JSON.stringify(lib);localStorage.hist=JSON.stringify(hist.slice(-30))};
 const card=(k,i)=>{const s=SH[k][i];return`<div class=card onclick="go('${k}',${i})"><img loading=lazy src="${s.img}"><span class=t>${esc(s.title)}</span><small>${esc(s.artist)}</small></div>`};
@@ -77,10 +80,28 @@ const shelf=(k,t,a)=>{SH[k]=a;return`<h2>${esc(t)}</h2><div class=row>${a.map((_
 function go(k,i){Q=SH[k].slice();qi=i;load()}
 function nav(v){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));V[v]()}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>nav(b.dataset.v));
+const MOODS=[['Chill','chill hindi songs'],['Romance','romantic hindi songs'],['Workout','workout songs'],['Party','party songs bollywood'],['Focus','focus study lofi'],['Sad','sad hindi songs'],['Devotional','bhajan devotional songs'],['Punjabi','punjabi songs'],['Retro','old hindi classic songs'],['English','english hits']];
+const SHELVES=[['tr','Trending in India','latest trending hindi songs'],['ro','Bollywood Romance','bollywood romantic songs'],['pj','Punjabi Hits','punjabi hit songs'],['lo','Lofi & Chill','lofi hindi chill songs'],['wo','Workout Energy','workout gym songs hindi english'],['ol','Golden Era Classics','90s bollywood evergreen songs'],['ar','Arijit Singh Essentials','arijit singh best songs'],['pa','Party Anthems','party anthem songs'],['en','English Pop','english pop hits'],['sd','Sad & Heartbreak','sad hindi songs']];
+const PLAYLISTS=[['p1','Featured playlists','bollywood hits playlist'],['p2','Chill & focus playlists','lofi chill playlist'],['p3','Workout & party playlists','workout party playlist']];
+let PLS={};
+async function fetchC(p,cb){const k='c:'+p;let had=0;try{const c=localStorage[k];if(c){cb(JSON.parse(c));had=1}}catch{}try{const d=await api(p,1);try{localStorage[k]=JSON.stringify(d)}catch{}cb(d)}catch{if(!had)cb([])}}
+const pcard=(k,i)=>{const x=PLS[k][i];return`<div class=card onclick="openPl('${k}',${i})"><img loading=lazy src="${esc(x.img)}"><span class=t>${esc(x.title)}</span><small>${esc(x.sub)}</small></div>`};
+function list(t,p){$('#v').innerHTML=`<button class=back onclick="nav('home')">‹ Home</button><h1>${esc(t)}</h1><div id=r><p style="color:var(--dim)">Loading…</p></div>`;
+ fetchC(p,d=>{SH.m=d;const r=$('#r');if(r)r.innerHTML=d.length?`<button class=pp onclick="go('m',0)">▶ Play all</button>`+d.map((_,i)=>item('m',i)).join(''):'<p style="color:var(--dim)">Nothing found</p>'})}
+const mood=i=>list(MOODS[i][0],'search?q='+enc(MOODS[i][1])),openPl=(k,i)=>{const x=PLS[k][i];list(x.title,'playlist?id='+enc(x.pid))};
 const V={
-async home(){const m=$('#v');m.innerHTML='<h1>Bindu</h1><p style="color:var(--dim)">Loading your feed…</p>';let h='<h1>Bindu</h1>';
- try{const last=hist.at(-1);if(last){const r=await api('next?id='+last.id);if(r.length)h+=shelf('rec','Because you played '+last.title,r)}
- if(lib.length)h+=shelf('lh','Your liked songs',lib);(await api('home')).forEach((s,i)=>h+=shelf('h'+i,s.title,s.items))}catch{h+='<p style="color:var(--dim)">Feed failed to load. Check Vercel logs.</p>'}m.innerHTML=h},
+home(){const hr=new Date().getHours(),gr=hr<5?'Late night':hr<12?'Good morning':hr<17?'Good afternoon':hr<22?'Good evening':'Late night',
+ tq=hr<5||hr>=22?['Late night vibes','late night lofi hindi songs']:hr<12?['Fresh start','morning fresh hindi songs']:hr<17?['Afternoon feel-good','feel good hindi songs']:['Evening unwind','evening hindi romantic songs'];
+ let h=`<h1>${gr}</h1><div class=chips>${MOODS.map((x,i)=>`<button class=chip onclick="mood(${i})">${x[0]}</button>`).join('')}</div>`;
+ const rec=[...new Map(hist.slice().reverse().map(x=>[x.id,x])).values()].slice(0,12),last=hist.at(-1);
+ if(rec.length)h+=shelf('rp','Jump back in',rec);if(lib.length)h+=shelf('lh','Your liked songs',lib);
+ const S=[];if(last)S.push({k:'rec',t:'Because you played '+last.title,p:'next?id='+last.id});
+ S.push({k:'tm',t:tq[0],p:'search?q='+enc(tq[1])},...SHELVES.map(x=>({k:x[0],t:x[1],p:'search?q='+enc(x[2])})));
+ const P=PLAYLISTS.map(x=>({k:x[0],t:x[1],p:'psearch?q='+enc(x[2]),pl:1})),O=[];S.forEach((x,i)=>{O.push(x);if(i%3==2&&P.length)O.push(P.shift())});O.push(...P);
+ $('#v').innerHTML=h+O.map(x=>`<section id="s-${x.k}"><h2>${esc(x.t)}</h2><div class=row>${'<div class=sk></div>'.repeat(5)}</div></section>`).join('');
+ O.forEach(x=>fetchC(x.p,d=>{const el=$('#s-'+x.k);if(!el)return;if(!d.length){el.remove();return}
+  if(x.pl){PLS[x.k]=d;el.querySelector('.row').innerHTML=d.map((_,i)=>pcard(x.k,i)).join('')}else{SH[x.k]=d;el.querySelector('.row').innerHTML=d.map((_,i)=>card(x.k,i)).join('')}}));
+ fetchC('home',d=>{if(!$('#s-tm'))return;d.slice(0,4).forEach((y,i)=>{if($('#s-yh'+i)||!y.items.length)return;const e=document.createElement('section');e.id='s-yh'+i;e.innerHTML=shelf('yh'+i,y.title,y.items);$('#v').append(e)})})},
 search(){$('#v').innerHTML='<h1>Search</h1><input type=text id=q placeholder="Songs, artists" autofocus><div id=r></div>';let t;$('#q').oninput=e=>{clearTimeout(t);t=setTimeout(async()=>{const q=e.target.value.trim();if(!q)return;try{const r=await api('search?q='+enc(q));SH.s=r;$('#r').innerHTML=r.map((_,i)=>item('s',i)).join('')||'<p>No results</p>'}catch{}},350)}},
 lib(){SH.l=lib;$('#v').innerHTML='<h1>Library</h1>'+(lib.length?lib.map((_,i)=>item('l',i)).join(''):'<p style="color:var(--dim)">Tap ♡ in the player to save songs here.</p>')}};
 /* YouTube player (audio source, kept out of sight) */
