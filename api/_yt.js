@@ -1,6 +1,6 @@
 import { Innertube } from 'youtubei.js';
 let p;
-export const yt = () => (p ||= Innertube.create({ generate_session_locally: true }));
+export const yt = () => (p ||= Innertube.create({ generate_session_locally: true, cookie: process.env.YT_COOKIE || undefined }));
 export const norm = (i) => {
   const id = i.id || i.video_id || i.endpoint?.payload?.videoId;
   if (!id || id.length !== 11) return null;
