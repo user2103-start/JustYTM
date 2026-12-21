@@ -2,9 +2,10 @@ import { Innertube } from 'youtubei.js';
 let p;
 export const yt = () => (p ||= Innertube.create({ generate_session_locally: true, location: 'IN', lang: 'en', cookie: process.env.YT_COOKIE || undefined }));
 export const txt = (x) => (x && (x.text ?? (typeof x === 'string' ? x : ''))) || '';
+const big = (u) => (u ? u.replace(/=w\d+-h\d+/, '=w544-h544').replace(/=s\d+-/, '=s544-') : '');
 export const thumb = (i) => {
   const t = i?.thumbnails || i?.thumbnail?.contents || i?.thumbnail || i?.contents;
-  return (Array.isArray(t) ? t : []).at(-1)?.url || '';
+  return big((Array.isArray(t) ? t : []).at(-1)?.url || '');
 };
 export const norm = (i) => {
   const id = i.id || i.video_id || i.endpoint?.payload?.videoId;
