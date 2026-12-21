@@ -1,6 +1,6 @@
 import { Innertube } from 'youtubei.js';
 let p;
-export const yt = () => (p ||= Innertube.create({ generate_session_locally: true, cookie: process.env.YT_COOKIE || undefined }));
+export const yt = () => (p ||= Innertube.create({ generate_session_locally: true, location: 'IN', lang: 'en', cookie: process.env.YT_COOKIE || undefined }));
 export const txt = (x) => (x && (x.text ?? (typeof x === 'string' ? x : ''))) || '';
 export const thumb = (i) => {
   const t = i?.thumbnails || i?.thumbnail?.contents || i?.thumbnail || i?.contents;
@@ -17,6 +17,7 @@ export const norm = (i) => {
     dur: i.duration?.seconds || 0,
     aid: i.artists?.[0]?.channel_id || i.author?.channel_id || '',
     alb: i.album?.id || '',
+    v: i.item_type === 'video' ? 1 : 0,
   };
 };
 export const ent = (i) => {
