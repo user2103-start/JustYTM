@@ -190,7 +190,7 @@ jobs:
               @Override public void onCreate(Bundle state) {
                   registerPlugin(LockArtPlugin.class);
                   super.onCreate(state);
-                  LockArtPlugin.restore(this);
+                  if (state == null) LockArtPlugin.restore(this);
                   if (Build.VERSION.SDK_INT >= 33)
                       requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
                   if (Build.VERSION.SDK_INT >= 26)
@@ -201,8 +201,10 @@ jobs:
               }
 
               @Override public void onDestroy() {
-                  LockArtPlugin.restore(this);
-                  stopService(new Intent(this, PlayService.class));
+                  if (isFinishing()) {
+                      LockArtPlugin.restore(this);
+                      stopService(new Intent(this, PlayService.class));
+                  }
                   super.onDestroy();
               }
           }
@@ -381,6 +383,9 @@ jobs:
           python3 - << 'PY'
           p = "AndroidManifest.xml"
           s = open(p).read()
+          # wallpaper badalne par activity dobara na bane
+          assert 'android:configChanges="' in s, "configChanges nahi mila"
+          s = s.replace('android:configChanges="', 'android:configChanges="assetsPaths|', 1)
           perms = "".join(f'<uses-permission android:name="android.permission.{n}" />\n    '
                           for n in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
                                     "POST_NOTIFICATIONS", "WAKE_LOCK", "SET_WALLPAPER",
@@ -391,6 +396,12 @@ jobs:
               'android:foregroundServiceType="mediaPlayback" />\n    </application>')
           open(p, "w").write(s)
           PY
+
+      - name: compileSdk 36
+        working-directory: apk/android
+        run: |
+          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/' variables.gradle
+          echo 'android.suppressUnsupportedCompileSdk=36' >> gradle.properties
 
       - name: APK build karo
         working-directory: apk/android
