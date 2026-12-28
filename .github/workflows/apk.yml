@@ -123,6 +123,36 @@ jobs:
               }
           }
           JAVA
+          cat > java/com/bindu/app/KeepWebView.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Context;
+          import android.util.AttributeSet;
+          import android.view.View;
+          import com.getcapacitor.CapacitorWebView;
+
+          // Page ko hamesha "visible" batata hai, taaki home button / screen lock par player na ruke
+          public class KeepWebView extends CapacitorWebView {
+              public KeepWebView(Context c, AttributeSet a) { super(c, a); }
+
+              @Override protected void onWindowVisibilityChanged(int visibility) {
+                  super.onWindowVisibilityChanged(View.VISIBLE);
+              }
+          }
+          JAVA
+          mkdir -p res/layout
+          cat > res/layout/capacitor_bridge_layout_main.xml << 'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <androidx.coordinatorlayout.widget.CoordinatorLayout
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+              <com.bindu.app.KeepWebView
+                  android:id="@+id/webview"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+          </androidx.coordinatorlayout.widget.CoordinatorLayout>
+          XML
           python3 - << 'PY'
           p = "AndroidManifest.xml"
           s = open(p).read()
