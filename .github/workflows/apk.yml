@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'Tumhari Vercel site ka link (https://...vercel.app)'
+        description: 'https://justytm.vercel.app'
         required: false
         type: string
 
@@ -47,6 +47,94 @@ jobs:
           npm install -D @capacitor/cli@7
           npx cap add android
           npx cap sync android
+
+      - name: Background play service jodo
+        working-directory: apk/android/app/src/main
+        run: |
+          cat > java/com/bindu/app/PlayService.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.*;
+
+          public class PlayService extends Service {
+              private PowerManager.WakeLock lock;
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override public int onStartCommand(Intent i, int flags, int startId) {
+                  Notification.Builder b;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("play", "Playback", NotificationManager.IMPORTANCE_LOW));
+                      b = new Notification.Builder(this, "play");
+                  } else b = new Notification.Builder(this);
+                  Notification n = b.setContentTitle("Bindu")
+                      .setContentText("Background play on")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentIntent(PendingIntent.getActivity(this, 0,
+                          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                      .setOngoing(true).build();
+                  if (Build.VERSION.SDK_INT >= 29)
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                  else startForeground(1, n);
+                  if (lock == null) {
+                      lock = getSystemService(PowerManager.class)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bindu:play");
+                      lock.acquire();
+                  }
+                  return START_NOT_STICKY;
+              }
+
+              @Override public void onTaskRemoved(Intent i) { stopSelf(); }
+
+              @Override public void onDestroy() {
+                  if (lock != null && lock.isHeld()) lock.release();
+                  super.onDestroy();
+              }
+          }
+          JAVA
+          cat > java/com/bindu/app/MainActivity.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Intent;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  if (Build.VERSION.SDK_INT >= 26)
+                      getBridge().getWebView().setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  Intent s = new Intent(this, PlayService.class);
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(s);
+                  else startService(s);
+              }
+
+              @Override public void onDestroy() {
+                  stopService(new Intent(this, PlayService.class));
+                  super.onDestroy();
+              }
+          }
+          JAVA
+          python3 - << 'PY'
+          p = "AndroidManifest.xml"
+          s = open(p).read()
+          perms = "".join(f'<uses-permission android:name="android.permission.{n}" />\n    '
+                          for n in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                                    "POST_NOTIFICATIONS", "WAKE_LOCK"])
+          s = s.replace("<application", perms + "<application", 1)
+          s = s.replace("</application>",
+              '<service android:name=".PlayService" android:exported="false" '
+              'android:foregroundServiceType="mediaPlayback" />\n    </application>')
+          open(p, "w").write(s)
+          PY
 
       - name: APK build karo
         working-directory: apk/android
