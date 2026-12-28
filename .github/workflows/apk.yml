@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'https://justytm.vercel.app'
+        description: 'Tumhari Vercel site ka link (https://...vercel.app)'
         required: false
         type: string
 
@@ -88,7 +88,7 @@ jobs:
                   return START_NOT_STICKY;
               }
 
-              @Override public void onTaskRemoved(Intent i) { stopSelf(); }
+              @Override public void onTaskRemoved(Intent i) { LockArtPlugin.restore(this); stopSelf(); }
 
               @Override public void onDestroy() {
                   if (lock != null && lock.isHeld()) lock.release();
@@ -107,7 +107,9 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               @Override public void onCreate(Bundle state) {
+                  registerPlugin(LockArtPlugin.class);
                   super.onCreate(state);
+                  LockArtPlugin.restore(this);
                   if (Build.VERSION.SDK_INT >= 33)
                       requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
                   if (Build.VERSION.SDK_INT >= 26)
@@ -118,6 +120,7 @@ jobs:
               }
 
               @Override public void onDestroy() {
+                  LockArtPlugin.restore(this);
                   stopService(new Intent(this, PlayService.class));
                   super.onDestroy();
               }
@@ -153,12 +156,95 @@ jobs:
                   android:layout_height="match_parent" />
           </androidx.coordinatorlayout.widget.CoordinatorLayout>
           XML
+          cat > java/com/bindu/app/LockArtPlugin.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.app.WallpaperManager;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.graphics.*;
+          import android.util.DisplayMetrics;
+          import com.getcapacitor.*;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.InputStream;
+          import java.net.*;
+          import java.util.concurrent.*;
+
+          // Lock screen par gaane ka artwork; band hone par lock wallpaper hata deta hai
+          @CapacitorPlugin(name = "LockArt")
+          public class LockArtPlugin extends Plugin {
+              private final ExecutorService io = Executors.newSingleThreadExecutor();
+
+              private static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("lockart", Context.MODE_PRIVATE);
+              }
+
+              static synchronized void restore(Context c) {
+                  if (Build.VERSION.SDK_INT < 24 || !prefs(c).getBoolean("changed", false)) return;
+                  try {
+                      WallpaperManager.getInstance(c).clear(WallpaperManager.FLAG_LOCK);
+                      prefs(c).edit().putBoolean("changed", false).commit();
+                  } catch (Exception e) { android.util.Log.w("LockArt", e); }
+              }
+
+              private static synchronized void apply(Context c, Bitmap art) throws Exception {
+                  DisplayMetrics m = c.getResources().getDisplayMetrics();
+                  int w = m.widthPixels, h = m.heightPixels;
+                  Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                  Canvas cv = new Canvas(out);
+                  Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+                  // dhundhla background: chhota karke wapas bada
+                  Bitmap tiny = Bitmap.createScaledBitmap(art, 16, 16, true);
+                  cv.drawBitmap(tiny, null, new Rect((w - h) / 2, 0, (w + h) / 2, h), p);
+                  cv.drawColor(0x66000000);
+                  int s = (int) (w * 0.84f), x = (w - s) / 2, y = (h - s) / 2;
+                  int side = Math.min(art.getWidth(), art.getHeight());
+                  int ax = (art.getWidth() - side) / 2, ay = (art.getHeight() - side) / 2;
+                  cv.drawBitmap(art, new Rect(ax, ay, ax + side, ay + side), new Rect(x, y, x + s, y + s), p);
+                  prefs(c).edit().putBoolean("changed", true).commit();
+                  WallpaperManager.getInstance(c).setBitmap(out, null, false, WallpaperManager.FLAG_LOCK);
+              }
+
+              @PluginMethod
+              public void status(PluginCall call) {
+                  if (Build.VERSION.SDK_INT < 24) { call.reject("Android 7 ya usse naya chahiye"); return; }
+                  JSObject r = new JSObject();
+                  r.put("separate", !prefs(getContext()).getBoolean("changed", false)
+                      && WallpaperManager.getInstance(getContext()).getWallpaperId(WallpaperManager.FLAG_LOCK) >= 0);
+                  call.resolve(r);
+              }
+
+              @PluginMethod
+              public void set(PluginCall call) {
+                  String url = call.getString("url", "");
+                  if (Build.VERSION.SDK_INT < 24 || !url.startsWith("https://")) { call.reject("not supported"); return; }
+                  io.execute(() -> {
+                      try {
+                          HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                          con.setConnectTimeout(8000);
+                          con.setReadTimeout(8000);
+                          Bitmap art;
+                          try (InputStream in = con.getInputStream()) { art = BitmapFactory.decodeStream(in); }
+                          if (art == null) throw new Exception("image nahi mili");
+                          apply(getContext(), art);
+                          call.resolve();
+                      } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  });
+              }
+
+              @PluginMethod
+              public void restore(PluginCall call) {
+                  io.execute(() -> { restore(getContext()); call.resolve(); });
+              }
+          }
+          JAVA
           python3 - << 'PY'
           p = "AndroidManifest.xml"
           s = open(p).read()
           perms = "".join(f'<uses-permission android:name="android.permission.{n}" />\n    '
                           for n in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-                                    "POST_NOTIFICATIONS", "WAKE_LOCK"])
+                                    "POST_NOTIFICATIONS", "WAKE_LOCK", "SET_WALLPAPER"])
           s = s.replace("<application", perms + "<application", 1)
           s = s.replace("</application>",
               '<service android:name=".PlayService" android:exported="false" '
