@@ -145,8 +145,8 @@ jobs:
                   loaded = u;
                   art = null;
                   new Thread(() -> {
-                      try (InputStream in = new URL(u).openStream()) {
-                          Bitmap bm = BitmapFactory.decodeStream(in);
+                      try {
+                          Bitmap bm = Art.get(this, u);
                           new Handler(Looper.getMainLooper()).post(() -> {
                               if (self == PlayService.this && u.equals(artUrl)) { art = bm; refresh(); }
                           });
@@ -305,6 +305,15 @@ jobs:
               }
 
               @PluginMethod
+              public void keep(PluginCall call) {
+                  String url = call.getString("url", "");
+                  io.execute(() -> {
+                      try { Art.get(getContext(), url); call.resolve(); }
+                      catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  });
+              }
+
+              @PluginMethod
               public void media(PluginCall call) {
                   getActivity().runOnUiThread(() -> {
                       PlayService.title = call.getString("title", "Bindu");
@@ -362,13 +371,7 @@ jobs:
                   if (Build.VERSION.SDK_INT < 24 || !url.startsWith("https://")) { call.reject("not supported"); return; }
                   io.execute(() -> {
                       try {
-                          HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
-                          con.setConnectTimeout(8000);
-                          con.setReadTimeout(8000);
-                          Bitmap art;
-                          try (InputStream in = con.getInputStream()) { art = BitmapFactory.decodeStream(in); }
-                          if (art == null) throw new Exception("image nahi mili");
-                          apply(getContext(), art);
+                          apply(getContext(), Art.get(getContext(), url));
                           call.resolve();
                       } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
                   });
@@ -377,6 +380,38 @@ jobs:
               @PluginMethod
               public void restore(PluginCall call) {
                   io.execute(() -> { restore(getContext()); call.resolve(); });
+              }
+          }
+          JAVA
+          cat > java/com/bindu/app/Art.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import java.io.*;
+          import java.net.*;
+
+          // Cover photo ek baar internet se, uske baad phone se (offline bhi)
+          class Art {
+              static synchronized Bitmap get(Context c, String url) throws Exception {
+                  File dir = new File(c.getFilesDir(), "art");
+                  dir.mkdirs();
+                  File f = new File(dir, Integer.toHexString(url.hashCode()));
+                  if (!f.exists()) {
+                      HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                      con.setConnectTimeout(8000);
+                      con.setReadTimeout(8000);
+                      File tmp = new File(dir, "tmp");
+                      try (InputStream in = con.getInputStream(); OutputStream o = new FileOutputStream(tmp)) {
+                          byte[] buf = new byte[16384];
+                          for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                      }
+                      if (!tmp.renameTo(f)) throw new IOException("cover save nahi hua");
+                  }
+                  Bitmap b = BitmapFactory.decodeFile(f.getPath());
+                  if (b == null) { f.delete(); throw new IOException("image nahi mili"); }
+                  return b;
               }
           }
           JAVA
@@ -403,6 +438,25 @@ jobs:
           sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/' variables.gradle
           echo 'android.suppressUnsupportedCompileSdk=36' >> gradle.properties
 
+      - name: App ka logo lagao
+        run: |
+          [ -f logo.png ] || { echo "::error::Repo mein logo.png nahi mila"; exit 1; }
+          RES=apk/android/app/src/main/res
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            n=${d%:*}; s=${d#*:}; f=$((s * 9 / 4))
+            convert logo.png -resize ${f}x${f} $RES/mipmap-$n/ic_launcher_foreground.png
+            # purane phones: beech ka hissa kaat ke thoda bada
+            convert logo.png -gravity center -crop 75%x75%+0+0 +repage -resize ${s}x${s} $RES/mipmap-$n/ic_launcher.png
+            cp $RES/mipmap-$n/ic_launcher.png $RES/mipmap-$n/ic_launcher_round.png
+          done
+          BG=$(convert logo.png -format '#%[hex:u.p{5,5}]' info: | cut -c1-7)
+          sed -i "s/>#[0-9A-Fa-f]*</>$BG</" $RES/values/ic_launcher_background.xml
+          # khulte waqt wali screen
+          for f in $RES/drawable*/splash.png; do
+            size=$(identify -format '%wx%h' "$f")
+            convert -size "$size" "xc:$BG" \( logo.png -resize "$(identify -format '%[fx:int(min(w,h)*0.6)]' "$f")" \) -gravity center -composite "$f"
+          done
+
       - name: APK build karo
         working-directory: apk/android
         run: |
@@ -413,3 +467,5 @@ jobs:
         with:
           name: bindu-apk
           path: apk/android/app/build/outputs/apk/debug/app-debug.apk
+          
+    
