@@ -1,11 +1,12 @@
 name: Build APK
 
 on:
+  push:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'https://justytm.vercel.app'
-        required: true
+        description: 'Tumhari Vercel site ka link (https://...vercel.app)'
+        required: false
         type: string
 
 jobs:
@@ -25,7 +26,7 @@ jobs:
 
       - name: Capacitor project banao
         env:
-          SITE_URL: ${{ inputs.site_url }}
+          SITE_URL: ${{ inputs.site_url || 'https://justytm.vercel.app' }}
         run: |
           mkdir -p apk/www
           cp index.html apk/www/
