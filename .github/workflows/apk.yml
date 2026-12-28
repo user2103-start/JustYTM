@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'Tumhari Vercel site ka link (https://...vercel.app)'
+        description: 'https://justytm.vercel.app'
         required: false
         type: string
 
