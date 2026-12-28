@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       site_url:
-        description: 'https://justytm.vercel.app'
+        description: 'Tumhari Vercel site ka link (https://...vercel.app)'
         required: false
         type: string
 
@@ -291,6 +291,7 @@ jobs:
                   int side = Math.min(art.getWidth(), art.getHeight());
                   int ax = (art.getWidth() - side) / 2, ay = (art.getHeight() - side) / 2;
                   cv.drawBitmap(art, new Rect(ax, ay, ax + side, ay + side), new Rect(x, y, x + s, y + s), p);
+                  if (!prefs(c).getBoolean("changed", false)) backup(c);
                   prefs(c).edit().putBoolean("changed", true).commit();
                   WallpaperManager.getInstance(c).setBitmap(out, new Rect(0, 0, w, h), false, WallpaperManager.FLAG_LOCK);
               }
@@ -315,24 +316,42 @@ jobs:
                   });
               }
 
-              @PluginMethod
-              public void saveOriginal(PluginCall call) {
-                  io.execute(() -> {
-                      try (java.io.FileOutputStream o = new java.io.FileOutputStream(
-                              new java.io.File(getContext().getFilesDir(), "lock_original"))) {
-                          o.write(android.util.Base64.decode(call.getString("data", ""), android.util.Base64.DEFAULT));
-                          call.resolve();
-                      } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
-                  });
+              private static boolean canRead(Context c) {
+                  if (Build.VERSION.SDK_INT >= 30) return android.os.Environment.isExternalStorageManager();
+                  return c.checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE")
+                      == android.content.pm.PackageManager.PERMISSION_GRANTED;
+              }
+
+              // Artwork lagane se pehle asli lock wallpaper ki copy
+              private static void backup(Context c) throws Exception {
+                  if (!canRead(c)) throw new Exception("permission nahi mili");
+                  java.io.File f = new java.io.File(c.getFilesDir(), "lock_original");
+                  android.os.ParcelFileDescriptor fd =
+                      WallpaperManager.getInstance(c).getWallpaperFile(WallpaperManager.FLAG_LOCK);
+                  if (fd == null) { f.delete(); return; }  // lock aur home same hain
+                  try (InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd);
+                       java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                      byte[] buf = new byte[65536];
+                      for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                  }
               }
 
               @PluginMethod
               public void status(PluginCall call) {
-                  if (Build.VERSION.SDK_INT < 24) { call.reject("Android 7 ya usse naya chahiye"); return; }
                   JSObject r = new JSObject();
-                  r.put("separate", !prefs(getContext()).getBoolean("changed", false)
-                      && WallpaperManager.getInstance(getContext()).getWallpaperId(WallpaperManager.FLAG_LOCK) >= 0);
+                  r.put("ok", Build.VERSION.SDK_INT >= 24 && canRead(getContext()));
                   call.resolve(r);
+              }
+
+              @PluginMethod
+              public void grant(PluginCall call) {
+                  if (Build.VERSION.SDK_INT >= 30)
+                      getActivity().startActivity(new android.content.Intent(
+                          android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                          android.net.Uri.parse("package:" + getContext().getPackageName())));
+                  else getActivity().requestPermissions(
+                      new String[]{"android.permission.READ_EXTERNAL_STORAGE"}, 2);
+                  call.resolve();
               }
 
               @PluginMethod
@@ -364,7 +383,8 @@ jobs:
           s = open(p).read()
           perms = "".join(f'<uses-permission android:name="android.permission.{n}" />\n    '
                           for n in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-                                    "POST_NOTIFICATIONS", "WAKE_LOCK", "SET_WALLPAPER"])
+                                    "POST_NOTIFICATIONS", "WAKE_LOCK", "SET_WALLPAPER",
+                                    "MANAGE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE"])
           s = s.replace("<application", perms + "<application", 1)
           s = s.replace("</application>",
               '<service android:name=".PlayService" android:exported="false" '
