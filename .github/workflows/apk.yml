@@ -1,0 +1,579 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Capacitor project banao (website ke bina)
+        run: |
+          mkdir -p apk/www
+          cp -r lib apk/lib
+          cp index.html apk/www/
+          cd apk
+          sed -i "s#from 'youtubei.js'#from 'youtubei.js/web'#; s#generate_session_locally: true,#generate_session_locally: true, retrieve_player: false, fetch: globalThis.__nfetch,#" lib/yt.js
+          grep -q __nfetch lib/yt.js || { echo "::error::lib/yt.js badal nahi paya"; exit 1; }
+
+          # Vercel ka kaam ab phone karega
+          cat > local-api.js << 'JS'
+          import search from './lib/h/search.js';
+          import home from './lib/h/home.js';
+          import next from './lib/h/next.js';
+          import playlist from './lib/h/playlist.js';
+          import psearch from './lib/h/psearch.js';
+          import sall from './lib/h/sall.js';
+          import esearch from './lib/h/esearch.js';
+          import artist from './lib/h/artist.js';
+          import album from './lib/h/album.js';
+          import song from './lib/h/song.js';
+          import sug from './lib/h/sug.js';
+          const API = { search, home, next, playlist, psearch, sall, esearch, artist, album, song, sug };
+          const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
+          const http = (o) => window.Capacitor.Plugins.CapacitorHttp.request(o);
+          const web = window.fetch.bind(window);
+
+          // youtubei.js ki requests phone ke internet se (CORS nahi lagta)
+          globalThis.__nfetch = async (input, init = {}) => {
+            const req = input instanceof Request ? input : null;
+            const url = req ? req.url : String(input);
+            const headers = {};
+            if (req) req.headers.forEach((v, k) => (headers[k] = v));
+            new Headers(init.headers || {}).forEach((v, k) => (headers[k] = v));
+            delete headers['accept-encoding'];
+            if (!headers['user-agent']) headers['user-agent'] = UA;
+            const method = (init.method || req?.method || 'GET').toUpperCase();
+            let data = init.body;
+            if (data === undefined && req && method !== 'GET') data = await req.clone().text();
+            if (data && typeof data !== 'string') data = await new Response(data).text();
+            const r = await http({ url, method, headers, data: data || undefined, responseType: 'text' });
+            const body = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+            return new Response([204, 205, 304].includes(r.status) ? null : body, { status: r.status, headers: r.headers });
+          };
+
+          window.fetch = (input, init) => {
+            const u = new URL(input instanceof Request ? input.url : input, location.href);
+            if (u.origin !== location.origin || !u.pathname.startsWith('/api/')) return web(input, init);
+            const fn = API[u.pathname.slice(5)];
+            return new Promise((done) => {
+              let code = 200;
+              const res = {
+                setHeader() {},
+                status(c) { code = c; return res; },
+                json(d) { done(new Response(JSON.stringify(d), { status: code, headers: { 'content-type': 'application/json' } })); },
+              };
+              if (!fn) return res.status(404).json({ error: 'App mein ye API nahi hai' });
+              Promise.resolve(fn({ query: Object.fromEntries(u.searchParams) }, res))
+                .catch((e) => res.status(500).json({ error: e.message }));
+            });
+          };
+
+          // cover photos: phone mein save, taaki offline bhi dikhein
+          async function cover(url) {
+            const c = await caches.open('bindu-img-v1');
+            let hit = await c.match('/cover?u=' + encodeURIComponent(url));
+            if (hit) return hit.text();
+            const r = await http({ url, method: 'GET', responseType: 'blob' });
+            if (r.status !== 200) throw new Error('cover ' + r.status);
+            const data = 'data:image/jpeg;base64,' + r.data.replace(/\s/g, '');
+            await c.put('/cover?u=' + encodeURIComponent(url), new Response(data));
+            return data;
+          }
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+          Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            ...src,
+            set(v) {
+              if (!String(v).startsWith('/api/img?')) return src.set.call(this, v);
+              cover(new URL(v, location.href).searchParams.get('u'))
+                .then((d) => src.set.call(this, d))
+                .catch(() => this.dispatchEvent(new Event('error')));
+            },
+          });
+          setInterval(async () => {
+            try { for (const x of await window.dlAll()) if (x.song?.img) await cover(x.song.img); } catch {}
+          }, 30000);
+
+          // website wala purana offline cache hatao
+          navigator.serviceWorker?.getRegistrations().then((l) => l.forEach((r) => r.unregister()));
+          caches.delete('bindu-app-v1');
+          JS
+
+          node -e '
+            const fs = require("fs");
+            let h = fs.readFileSync("www/index.html", "utf8");
+            h = h.replace("register(\x27/sw.js\x27)", "getRegistrations()");
+            const tag = "<script src=\"local-api.js\"></script>";
+            h = /<head[^>]*>/i.test(h) ? h.replace(/<head[^>]*>/i, (m) => m + tag)
+              : h.replace(/<meta charset[^>]*>/i, (m) => m + tag);
+            if (!h.includes(tag)) throw new Error("index.html mein script nahi jud paya");
+            fs.writeFileSync("www/index.html", h);
+            // hostname wahi rakha hai, taaki app ka saved data usi naam se mile
+            fs.writeFileSync("capacitor.config.json", JSON.stringify({
+              appId: "com.bindu.app", appName: "Bindu", webDir: "www",
+              server: { hostname: "justytm.vercel.app", androidScheme: "https" }
+            }, null, 2));
+          '
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/status-bar@7 youtubei.js@latest
+          npm install -D @capacitor/cli@7 esbuild@0.25
+          npx esbuild local-api.js --bundle --format=iife --platform=browser \
+            --define:process.env.YT_COOKIE=undefined --outfile=www/local-api.js
+          npx cap add android
+          npx cap sync android
+
+      - name: Background play service jodo
+        working-directory: apk/android/app/src/main
+        run: |
+          cat > java/com/bindu/app/PlayService.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.media.MediaMetadata;
+          import android.media.session.MediaSession;
+          import android.media.session.PlaybackState;
+          import android.os.*;
+          import java.io.InputStream;
+          import java.net.URL;
+
+          public class PlayService extends Service {
+              interface Cmd { void run(String action, long ms); }
+              static Cmd cmd;
+              static PlayService self;
+              static String title = "Bindu", artist = "Gaana chalao", artUrl = "";
+              static boolean playing;
+              static long pos, dur;
+
+              private PowerManager.WakeLock lock;
+              private MediaSession session;
+              private Bitmap art;
+              private String loaded = "";
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              static void send(String a, long ms) { if (cmd != null) cmd.run(a, ms); }
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  self = this;
+                  session = new MediaSession(this, "bindu");
+                  session.setCallback(new MediaSession.Callback() {
+                      @Override public void onPlay() { send("play", 0); }
+                      @Override public void onPause() { send("pause", 0); }
+                      @Override public void onSkipToNext() { send("next", 0); }
+                      @Override public void onSkipToPrevious() { send("prev", 0); }
+                      @Override public void onSeekTo(long ms) { send("seek", ms); }
+                  });
+                  session.setActive(true);
+              }
+
+              private Notification.Action action(int icon, String name) {
+                  PendingIntent pi = PendingIntent.getService(this, name.hashCode(),
+                      new Intent(this, PlayService.class).setAction(name), PendingIntent.FLAG_IMMUTABLE);
+                  return new Notification.Action.Builder(icon, name, pi).build();
+              }
+
+              private Notification build() {
+                  MediaMetadata.Builder md = new MediaMetadata.Builder()
+                      .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                      .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                      .putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
+                  if (art != null) md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+                  session.setMetadata(md.build());
+                  session.setPlaybackState(new PlaybackState.Builder()
+                      .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                          | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+                          | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO)
+                      .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                          pos, playing ? 1f : 0f)
+                      .build());
+                  Notification.Builder b;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("play", "Playback", NotificationManager.IMPORTANCE_LOW));
+                      b = new Notification.Builder(this, "play");
+                  } else b = new Notification.Builder(this);
+                  return b.setContentTitle(title).setContentText(artist).setLargeIcon(art)
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setVisibility(Notification.VISIBILITY_PUBLIC)
+                      .setContentIntent(PendingIntent.getActivity(this, 0,
+                          new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+                      .addAction(action(android.R.drawable.ic_media_previous, "prev"))
+                      .addAction(action(playing ? android.R.drawable.ic_media_pause
+                          : android.R.drawable.ic_media_play, playing ? "pause" : "play"))
+                      .addAction(action(android.R.drawable.ic_media_next, "next"))
+                      .setStyle(new Notification.MediaStyle()
+                          .setMediaSession(session.getSessionToken())
+                          .setShowActionsInCompactView(0, 1, 2))
+                      .setOngoing(true).build();
+              }
+
+              void refresh() {
+                  getSystemService(NotificationManager.class).notify(1, build());
+                  final String u = artUrl;
+                  if (u.equals(loaded) || !u.startsWith("https://")) return;
+                  loaded = u;
+                  art = null;
+                  new Thread(() -> {
+                      try {
+                          Bitmap bm = Art.get(this, u);
+                          new Handler(Looper.getMainLooper()).post(() -> {
+                              if (self == PlayService.this && u.equals(artUrl)) { art = bm; refresh(); }
+                          });
+                      } catch (Exception e) { android.util.Log.w("Bindu", e); }
+                  }).start();
+              }
+
+              @Override public int onStartCommand(Intent i, int flags, int startId) {
+                  if (i != null && i.getAction() != null) { send(i.getAction(), 0); return START_NOT_STICKY; }
+                  if (Build.VERSION.SDK_INT >= 29)
+                      startForeground(1, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                  else startForeground(1, build());
+                  if (lock == null) {
+                      lock = getSystemService(PowerManager.class)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bindu:play");
+                      lock.acquire();
+                  }
+                  return START_NOT_STICKY;
+              }
+
+              @Override public void onTaskRemoved(Intent i) { LockArtPlugin.restore(this); stopSelf(); }
+
+              @Override public void onDestroy() {
+                  self = null;
+                  session.release();
+                  if (lock != null && lock.isHeld()) lock.release();
+                  super.onDestroy();
+              }
+          }
+          JAVA
+          cat > java/com/bindu/app/MainActivity.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Intent;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle state) {
+                  registerPlugin(LockArtPlugin.class);
+                  super.onCreate(state);
+                  if (state == null) LockArtPlugin.restore(this);
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  if (Build.VERSION.SDK_INT >= 26)
+                      getBridge().getWebView().setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                  Intent s = new Intent(this, PlayService.class);
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(s);
+                  else startService(s);
+              }
+
+              @Override public void onDestroy() {
+                  if (isFinishing()) {
+                      LockArtPlugin.restore(this);
+                      stopService(new Intent(this, PlayService.class));
+                  }
+                  super.onDestroy();
+              }
+          }
+          JAVA
+          cat > java/com/bindu/app/KeepWebView.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Context;
+          import android.util.AttributeSet;
+          import android.view.View;
+          import com.getcapacitor.CapacitorWebView;
+
+          // Page ko hamesha "visible" batata hai, taaki home button / screen lock par player na ruke
+          public class KeepWebView extends CapacitorWebView {
+              public KeepWebView(Context c, AttributeSet a) { super(c, a); }
+
+              @Override protected void onWindowVisibilityChanged(int visibility) {
+                  super.onWindowVisibilityChanged(View.VISIBLE);
+              }
+          }
+          JAVA
+          mkdir -p res/layout
+          cat > res/layout/capacitor_bridge_layout_main.xml << 'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <androidx.coordinatorlayout.widget.CoordinatorLayout
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent">
+              <com.bindu.app.KeepWebView
+                  android:id="@+id/webview"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+          </androidx.coordinatorlayout.widget.CoordinatorLayout>
+          XML
+          cat > java/com/bindu/app/LockArtPlugin.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.app.WallpaperManager;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Build;
+          import android.graphics.*;
+          import android.util.DisplayMetrics;
+          import com.getcapacitor.*;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.InputStream;
+          import java.net.*;
+          import java.util.concurrent.*;
+
+          // Lock screen par gaane ka artwork; band hone par lock wallpaper hata deta hai
+          @CapacitorPlugin(name = "LockArt")
+          public class LockArtPlugin extends Plugin {
+              private final ExecutorService io = Executors.newSingleThreadExecutor();
+
+              private static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("lockart", Context.MODE_PRIVATE);
+              }
+
+              static synchronized void restore(Context c) {
+                  if (Build.VERSION.SDK_INT < 24 || !prefs(c).getBoolean("changed", false)) return;
+                  try {
+                      java.io.File f = new java.io.File(c.getFilesDir(), "lock_original");
+                      WallpaperManager wm = WallpaperManager.getInstance(c);
+                      if (f.exists()) {
+                          try (InputStream in = new java.io.FileInputStream(f)) {
+                              wm.setStream(in, null, false, WallpaperManager.FLAG_LOCK);
+                          }
+                      } else wm.clear(WallpaperManager.FLAG_LOCK);
+                      prefs(c).edit().putBoolean("changed", false).commit();
+                  } catch (Exception e) { android.util.Log.w("LockArt", e); }
+              }
+
+              private static synchronized void apply(Context c, Bitmap art) throws Exception {
+                  DisplayMetrics m = new DisplayMetrics();
+                  ((android.view.WindowManager) c.getSystemService(Context.WINDOW_SERVICE))
+                      .getDefaultDisplay().getRealMetrics(m);
+                  int w = m.widthPixels, h = m.heightPixels;
+                  Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                  Canvas cv = new Canvas(out);
+                  Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+                  // dhundhla background: chhota karke wapas bada
+                  Bitmap tiny = Bitmap.createScaledBitmap(art, 16, 16, true);
+                  cv.drawBitmap(tiny, null, new Rect((w - h) / 2, 0, (w + h) / 2, h), p);
+                  cv.drawColor(0x66000000);
+                  int s = (int) (w * 0.84f), x = (w - s) / 2, y = (h - s) / 2;
+                  int side = Math.min(art.getWidth(), art.getHeight());
+                  int ax = (art.getWidth() - side) / 2, ay = (art.getHeight() - side) / 2;
+                  cv.drawBitmap(art, new Rect(ax, ay, ax + side, ay + side), new Rect(x, y, x + s, y + s), p);
+                  if (!prefs(c).getBoolean("changed", false)) backup(c);
+                  prefs(c).edit().putBoolean("changed", true).commit();
+                  WallpaperManager.getInstance(c).setBitmap(out, new Rect(0, 0, w, h), false, WallpaperManager.FLAG_LOCK);
+              }
+
+              @Override public void load() {
+                  PlayService.cmd = (a, ms) -> getBridge().getWebView().post(() ->
+                      getBridge().getWebView().evaluateJavascript(
+                          "window.bm&&window.bm('" + a + "'," + ms + ")", null));
+              }
+
+              @PluginMethod
+              public void keep(PluginCall call) {
+                  String url = call.getString("url", "");
+                  io.execute(() -> {
+                      try { Art.get(getContext(), url); call.resolve(); }
+                      catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  });
+              }
+
+              @PluginMethod
+              public void media(PluginCall call) {
+                  getActivity().runOnUiThread(() -> {
+                      PlayService.title = call.getString("title", "Bindu");
+                      PlayService.artist = call.getString("artist", "");
+                      PlayService.artUrl = call.getString("img", "");
+                      PlayService.playing = call.getBoolean("playing", false);
+                      PlayService.pos = (long) (call.getDouble("pos", 0.0) * 1000);
+                      PlayService.dur = (long) (call.getDouble("dur", 0.0) * 1000);
+                      if (PlayService.self != null) PlayService.self.refresh();
+                      call.resolve();
+                  });
+              }
+
+              private static boolean canRead(Context c) {
+                  if (Build.VERSION.SDK_INT >= 30) return android.os.Environment.isExternalStorageManager();
+                  return c.checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE")
+                      == android.content.pm.PackageManager.PERMISSION_GRANTED;
+              }
+
+              // Artwork lagane se pehle asli lock wallpaper ki copy
+              private static void backup(Context c) throws Exception {
+                  if (!canRead(c)) throw new Exception("permission nahi mili");
+                  java.io.File f = new java.io.File(c.getFilesDir(), "lock_original");
+                  android.os.ParcelFileDescriptor fd =
+                      WallpaperManager.getInstance(c).getWallpaperFile(WallpaperManager.FLAG_LOCK);
+                  if (fd == null) { f.delete(); return; }  // lock aur home same hain
+                  try (InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd);
+                       java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+                      byte[] buf = new byte[65536];
+                      for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                  }
+              }
+
+              @PluginMethod
+              public void status(PluginCall call) {
+                  JSObject r = new JSObject();
+                  r.put("ok", Build.VERSION.SDK_INT >= 24 && canRead(getContext()));
+                  call.resolve(r);
+              }
+
+              @PluginMethod
+              public void grant(PluginCall call) {
+                  if (Build.VERSION.SDK_INT >= 30)
+                      getActivity().startActivity(new android.content.Intent(
+                          android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                          android.net.Uri.parse("package:" + getContext().getPackageName())));
+                  else getActivity().requestPermissions(
+                      new String[]{"android.permission.READ_EXTERNAL_STORAGE"}, 2);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void set(PluginCall call) {
+                  String url = call.getString("url", "");
+                  if (Build.VERSION.SDK_INT < 24 || !url.startsWith("https://")) { call.reject("not supported"); return; }
+                  io.execute(() -> {
+                      try {
+                          apply(getContext(), Art.get(getContext(), url));
+                          call.resolve();
+                      } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  });
+              }
+
+              @PluginMethod
+              public void restore(PluginCall call) {
+                  io.execute(() -> { restore(getContext()); call.resolve(); });
+              }
+          }
+          JAVA
+          cat > java/com/bindu/app/Art.java << 'JAVA'
+          package com.bindu.app;
+
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import java.io.*;
+          import java.net.*;
+
+          // Cover photo ek baar internet se, uske baad phone se (offline bhi)
+          class Art {
+              static synchronized Bitmap get(Context c, String url) throws Exception {
+                  File dir = new File(c.getFilesDir(), "art");
+                  dir.mkdirs();
+                  File f = new File(dir, Integer.toHexString(url.hashCode()));
+                  if (!f.exists()) {
+                      HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                      con.setConnectTimeout(8000);
+                      con.setReadTimeout(8000);
+                      File tmp = new File(dir, "tmp");
+                      try (InputStream in = con.getInputStream(); OutputStream o = new FileOutputStream(tmp)) {
+                          byte[] buf = new byte[16384];
+                          for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                      }
+                      if (!tmp.renameTo(f)) throw new IOException("cover save nahi hua");
+                  }
+                  Bitmap b = BitmapFactory.decodeFile(f.getPath());
+                  if (b == null) { f.delete(); throw new IOException("image nahi mili"); }
+                  return b;
+              }
+          }
+          JAVA
+          python3 - << 'PY'
+          p = "AndroidManifest.xml"
+          s = open(p).read()
+          # wallpaper badalne par activity dobara na bane
+          assert 'android:configChanges="' in s, "configChanges nahi mila"
+          s = s.replace('android:configChanges="', 'android:configChanges="assetsPaths|', 1)
+          perms = "".join(f'<uses-permission android:name="android.permission.{n}" />\n    '
+                          for n in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                                    "POST_NOTIFICATIONS", "WAKE_LOCK", "SET_WALLPAPER",
+                                    "MANAGE_EXTERNAL_STORAGE", "READ_EXTERNAL_STORAGE"])
+          s = s.replace("<application", perms + "<application", 1)
+          s = s.replace("</application>",
+              '<service android:name=".PlayService" android:exported="false" '
+              'android:foregroundServiceType="mediaPlayback" />\n    </application>')
+          open(p, "w").write(s)
+          PY
+
+      - name: compileSdk 36
+        working-directory: apk/android
+        run: |
+          sed -i 's/compileSdkVersion = [0-9]*/compileSdkVersion = 36/' variables.gradle
+          echo 'android.suppressUnsupportedCompileSdk=36' >> gradle.properties
+
+      - name: App ka logo lagao
+        run: |
+          [ -f logo.png ] || { echo "::error::Repo mein logo.png nahi mila"; exit 1; }
+          command -v convert >/dev/null || { sudo apt-get update && sudo apt-get install -y imagemagick; }
+          RES=apk/android/app/src/main/res
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            n=${d%:*}; s=${d#*:}; f=$((s * 9 / 4))
+            convert logo.png -resize ${f}x${f} $RES/mipmap-$n/ic_launcher_foreground.png
+            # purane phones: beech ka hissa kaat ke thoda bada
+            convert logo.png -gravity center -crop 75%x75%+0+0 +repage -resize ${s}x${s} $RES/mipmap-$n/ic_launcher.png
+            cp $RES/mipmap-$n/ic_launcher.png $RES/mipmap-$n/ic_launcher_round.png
+          done
+          BG=$(convert logo.png -format '#%[hex:u.p{5,5}]' info: | cut -c1-7)
+          sed -i "s/>#[0-9A-Fa-f]*</>$BG</" $RES/values/ic_launcher_background.xml
+          # khulte waqt wali screen
+          for f in $RES/drawable*/splash.png; do
+            size=$(identify -format '%wx%h' "$f")
+            convert -size "$size" "xc:$BG" \( logo.png -resize "$(identify -format '%[fx:int(min(w,h)*0.6)]' "$f")" \) -gravity center -composite "$f"
+          done
+
+      - name: Pakki signing key lagao
+        working-directory: apk/android
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          RUN: ${{ github.run_number }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::KEYSTORE_B64 secret nahi mila (Settings > Secrets and variables > Actions)"; exit 1; }
+          echo "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > app/bindu.keystore
+          sed -i "s/versionCode [0-9]*/versionCode $RUN/" app/build.gradle
+          cat >> app/build.gradle << 'GRADLE'
+
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file('bindu.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+          }
+          GRADLE
+
+      - name: APK build karo
+        working-directory: apk/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bindu-apk
+          path: apk/android/app/build/outputs/apk/debug/app-debug.apk
